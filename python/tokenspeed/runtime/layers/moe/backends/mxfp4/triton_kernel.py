@@ -279,8 +279,24 @@ class Mxfp4TritonKernelBackend(MoEBackend):
         w13_pc = getattr(layer, "w13_precision_config", None)
         w2_pc = getattr(layer, "w2_precision_config", None)
 
-        gemm1_alpha = self._swiglu_arg.alpha if self._swiglu_arg else 1.702
-        gemm1_clamp = self._swiglu_arg.limit if self._swiglu_arg else 7.0
+        # SwigluArg.alpha and SwigluArg.limit can be None when the model layer
+        # was constructed without explicit values (e.g. DeepSeek-V4-Flash, whose
+        # config has neither activation_alpha nor swiglu_limit, so MoELayer falls
+        # back to the None defaults).  The triton swiglu kernel does not compile
+        # `compute_swiglu` with alpha=None or limit=None (TypeError on unary `-`).
+        # Substitute the gpt-oss defaults: 1.702 for alpha and 7.0 for the clamp
+        # limit (the latter is well outside any expected SwiGLU output range and
+        # is therefore a no-op for unclamped activations).
+        gemm1_alpha = (
+            self._swiglu_arg.alpha
+            if (self._swiglu_arg and self._swiglu_arg.alpha is not None)
+            else 1.702
+        )
+        gemm1_clamp = (
+            self._swiglu_arg.limit
+            if (self._swiglu_arg and self._swiglu_arg.limit is not None)
+            else 7.0
+        )
 
         act = FusedActivation(
             FnSpecs("swiglu", swiglu_fn, ("alpha", "limit")),
