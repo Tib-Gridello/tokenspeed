@@ -64,6 +64,43 @@ tokenspeed serve openai/gpt-oss-120b \
   --port 8000
 ```
 
+### Hopper (H100 / H200) notes
+
+The default `--kv-cache-dtype fp8` does not work on Hopper for `gpt-oss`-class
+dense MHA models: the FA3 `mha_fwd` kernel requires `q.dtype == k.dtype`, and
+the model compute dtype is `bf16`, so passing `fp8` KV crashes during CUDA
+graph capture with `RuntimeError: query and key must have the same dtype`. Use
+`--kv-cache-dtype auto` (BF16 KV) on Hopper. The KV pool fits at TP=4 with
+`max_num_seqs=256` on 4× 141 GB.
+
+The `KVStore` host-side prefix-cache spillover allocates `kvstore_ratio × GPU
+KV` in host pinned memory by default (`enable_kvstore=True`,
+`kvstore_ratio=2.0`). For large `max_model_len`, the host alloc can exceed
+available RAM and trigger the OS oom-killer ~1 minute after weights load. Pass
+`--disable-kvstore --kvstore-ratio 0` to skip the L2 alloc on hosts under
+~512 GB RAM.
+
+Reference recipe verified on 4× H200 NVL (sm_9.0, CUDA 13.0.88, torch 2.11.0):
+
+```bash
+tokenspeed serve openai/gpt-oss-120b \
+  --served-model-name gpt-oss-120b \
+  --tensor-parallel-size 4 \
+  --max-model-len 131072 \
+  --chunked-prefill-size 8192 \
+  --max-num-seqs 256 \
+  --disable-kvstore \
+  --kvstore-ratio 0 \
+  --reasoning-parser gpt-oss \
+  --tool-call-parser gpt-oss \
+  --host 0.0.0.0 \
+  --port 8000
+```
+
+Cold boot: ~7-8 minutes (most of which is single-threaded MXFP4 expert weight
+unpacking). Steady state: ~125 GB GPU memory per H200 (weights + KV pool +
+graph buffers).
+
 ## Tuning Order
 
 1. Set model ID, trust policy, tokenizer mode, and served model name.
